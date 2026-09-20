@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Replicate</title>
+<style>
+:root{--bg:#121417;--panel:rgba(22,25,30,.92);--line:#2c323b;--ink:#f3ead7;--dim:#98a0ab;--you:#ff7a1a;--ok:#7fd18b;--bad:#ff6b5e}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden;overscroll-behavior:none}
+canvas#cv{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+.panel{position:fixed;background:var(--panel);border:1px solid var(--line);border-radius:10px;backdrop-filter:blur(6px)}
+#top{top:8px;left:8px;right:8px;height:44px;display:flex;align-items:center;gap:14px;padding:0 12px;white-space:nowrap;overflow:hidden}
+#top b.logo{letter-spacing:.18em;color:var(--you);font-size:13px}
+#where{color:var(--dim)} #where b{color:var(--ink)}
+#inv{display:flex;gap:10px;margin-left:auto;overflow:hidden}
+.chip{display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums}
+.chip i{width:11px;height:11px;display:inline-block;flex:none}
+.chip small{color:var(--dim)}
+i.r1{background:#9aa3ad;border-radius:3px 6px 2px 5px} i.r2{border:3px solid #d4894a;border-radius:50%}
+i.p1{background:#dfe6ee;border-radius:1px} i.p2{border:3px double #e6bd5c;border-radius:50%}
+i.c{background:#ff7a1a;clip-path:polygon(25% 5%,75% 5%,100% 50%,75% 95%,25% 95%,0 50%)} i.kit{background:#f3ead7;transform:rotate(45deg) scale(.8)}
+#ladder{left:8px;top:60px;width:132px;padding:6px;display:flex;flex-direction:column;gap:4px}
+#ladder button{all:unset;cursor:pointer;padding:6px 8px;border-radius:7px;border:1px solid transparent;color:var(--dim);font-size:12px;display:block}
+#ladder button b{display:block;color:var(--ink);font-size:13px}
+#ladder button.on{border-color:var(--you);background:rgba(255,122,26,.12)}
+#ladder button.locked{opacity:.45;cursor:default}
+#ladder .hint{color:var(--dim);font-size:11px;padding:2px 8px}
+#goal{right:8px;top:60px;width:250px;padding:10px 12px;max-height:calc(100% - 190px);overflow:auto}
+#goal h3{margin:0 0 6px;font-size:12px;letter-spacing:.12em;color:var(--dim);text-transform:uppercase}
+#goal ol{margin:0 0 8px;padding:0;list-style:none}
+#goal li{padding:3px 0 3px 20px;position:relative;color:var(--dim)}
+#goal li:before{content:"";position:absolute;left:2px;top:7px;width:10px;height:10px;border:1.5px solid var(--dim);border-radius:3px}
+#goal li.done{color:#5d6672;text-decoration:line-through}
+#goal li.done:before{background:var(--ok);border-color:var(--ok)}
+#goal li.next{color:var(--ink)} #goal li.next:before{border-color:var(--you)}
+#goal p{margin:6px 0;color:var(--dim);font-size:12.5px} #goal p b{color:var(--ink)}
+#goal button,.bigbtn{all:unset;cursor:pointer;display:block;text-align:center;padding:7px 10px;border-radius:7px;border:1px solid var(--you);color:var(--you);font-size:12.5px;margin-top:6px}
+#goal button:disabled{opacity:.4;cursor:default}
+#tools{left:8px;right:8px;bottom:8px;height:86px;display:flex;gap:6px;padding:6px;overflow-x:auto;align-items:stretch}
+#tools button{all:unset;cursor:pointer;flex:none;width:92px;border:1px solid var(--line);border-radius:8px;padding:5px 6px;display:flex;flex-direction:column;gap:2px;position:relative;font-size:12px}
+#tools button canvas{width:30px;height:30px}
+#tools button .k{position:absolute;right:6px;top:4px;color:var(--dim);font-size:10px}
+#tools button .cost{display:flex;gap:6px;font-size:11px;flex-wrap:wrap}
+#tools button.on{border-color:var(--you);background:rgba(255,122,26,.14)}
+#tools button.poor .cost{color:var(--bad)}
+#tools button.util{width:64px;align-items:center;justify-content:center;color:var(--dim);text-align:center}
+#tools .gap{flex:1}
+#info{position:fixed;left:150px;bottom:100px;color:var(--dim);font-size:12.5px;pointer-events:none;text-shadow:0 1px 2px #000}
+#info.bad{color:var(--bad)}
+#toast{position:fixed;left:50%;top:70px;transform:translateX(-50%);padding:9px 16px;opacity:0;transition:opacity .4s;pointer-events:none;max-width:min(560px,90vw);text-align:center}
+#toast.show{opacity:1}
+#over{position:fixed;inset:0;background:rgba(8,9,11,.82);display:none;align-items:center;justify-content:center;z-index:5;padding:16px}
+#over.show{display:flex}
+#over .card{max-width:520px;background:#181b20;border:1px solid var(--line);border-radius:14px;padding:22px 24px}
+#over h1{margin:0 0 8px;font-size:22px;color:var(--you);letter-spacing:.06em}
+#over p{color:#c9cdd3;margin:8px 0} #over li{color:#c9cdd3;margin:4px 0} #over ul{padding-left:18px}
+#over .bigbtn{background:var(--you);color:#14161a;font-weight:600;font-size:14px;margin-top:14px}
+kbd{border:1px solid var(--line);border-radius:4px;padding:0 4px;font:11px ui-monospace,monospace;color:var(--ink)}
+@media (max-width:820px){
+  #goal{top:auto;bottom:100px;right:8px;left:8px;width:auto;max-height:120px;font-size:12px}
+  #ladder{flex-direction:row;width:auto;right:8px;top:58px;padding:4px;overflow-x:auto}
+  #ladder button{padding:4px 8px;white-space:nowrap} #ladder button span,#ladder .hint{display:none}
+  #info{left:12px;bottom:226px} #where{display:none} #goal li.done{display:none}
+}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="top" class="panel"><b class="logo">REPLICATE</b><span id="where"></span><span id="inv"></span></div>
+<div id="ladder" class="panel"></div>
+<div id="goal" class="panel"></div>
+<div id="info"></div>
+<div id="tools" class="panel"></div>
+<div id="toast" class="panel"></div>
+<div id="over"><div class="card" id="card"></div></div>
+<script src="sim.js"></script>
+<script>if(location.search.indexOf("demo=")>0)document.write('<script src="test/demo.js"><\/script>')</script>
+<script src="ui.js"></script>
+</body>
+</html>
