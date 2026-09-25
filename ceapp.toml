@@ -1,0 +1,26 @@
+# game-self-replicate: ce app declaration.
+# Created 2026-09-25 by foreman/adapt-rest to carry the [adapter] table. The launch contract still
+# lives on the launchpad card (python3 -m http.server 8641 --bind 127.0.0.1); move it here as
+# [launch] when this repo takes it over.
+
+# ---------------------------------------------------------------------------
+# ADAPTER: served on ce-net by mesh.http-adapter (~/dev/mesh-http-adapter); schema in its README.
+# A static http.server; the page is the only door.
+[adapter]
+service = "ce.game.self-replicate"
+topic   = "game.self-replicate/ctl"
+base    = "http://127.0.0.1:8641"
+summary = "Replicate: an automation game, one robot arm builds a body that copies itself, then the view zooms out to factory, region, planet"
+health  = "/"
+
+# MEASURED 2026-09-25: 200 text/html <title>Replicate</title>
+[adapter.ops.page]
+route = "GET /"
+cap   = "read"
+doc   = "the game page"
+
+# MEASURED 2026-09-25: 200 application/javascript
+[adapter.ops.sim]
+route = "GET /sim.js"
+cap   = "read"
+doc   = "the simulation code"
