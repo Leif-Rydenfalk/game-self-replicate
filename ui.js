@@ -11,10 +11,21 @@
   const THEME = [{ floor: '#1e2925', line: '#28362f' }, { floor: '#24262b', line: '#2f3238' }, { floor: '#283222', line: '#323e2b' }];
   const BODY = { press: '#46515f', winder: '#5b4a3a', assembler: '#3c5160', replicator: '#1a1410', extractor: '#3a3f47', belt: '#2d3138', bridge: '#4a4236' };
 
+  // Touch devices get a different shell: no hover, no keyboard, fat buttons, pan and pinch on the board.
+  const qs = new URLSearchParams(location.search);
+  const TOUCH = qs.get('touch') === '1' ? true : qs.get('touch') === '0' ? false
+    : (matchMedia('(pointer: coarse)').matches || (navigator.maxTouchPoints | 0) > 0);
+  if (TOUCH) document.body.classList.add('touch');
+  const ARROW = ['→', '↓', '←', '↑'];
+  const LAND = () => innerHeight <= 540; // must match the @media (max-height:540px) block in index.html
+
   let g = ctx0, W = 0, H = 0, DPR = 1, now = 0;
   let G = load() || S.newGame();
   let tool = null, dir = 0, hover = null, paused = false, speed = 1, trans = null;
   let painting = false, removing = false, lastTile = null, infoMsg = '', infoBad = false;
+  const cam = { z: 1, x: 0, y: 0 };            // the player's own pan/pinch on top of the fitted board
+  const ptrs = new Map();                       // live pointers, so two fingers never fight over one gesture
+  let pinch = null, undoPlace = null, railEls = null;
   const thumbs = [0, 1, 2].map(() => document.createElement('canvas'));
   let thumbT = 0;
   const pv = { yaw: 0, pitch: 0, drag: null, moved: false, faced: false };
@@ -24,12 +35,44 @@
   function resize() {
     DPR = Math.min(2, window.devicePixelRatio || 1); W = innerWidth; H = innerHeight;
     cv.width = W * DPR; cv.height = H * DPR;
+    vrect = null;
   }
+  let vrect = null;
   function viewRect() {
-    const wide = W > 820;
-    const x = wide ? 150 : 8, r = wide ? 268 : 8, y = wide ? 62 : 100, b = wide ? 104 : 232;
-    return { x, y, w: Math.max(50, W - x - r), h: Math.max(50, H - y - b) };
+    if (!TOUCH) {
+      const wide = W > 820;
+      const x = wide ? 150 : 8, r = wide ? 268 : 8, y = wide ? 62 : 100, b = wide ? 104 : 232;
+      return { x, y, w: Math.max(50, W - x - r), h: Math.max(50, H - y - b) };
+    }
+    if (vrect) return vrect;
+    // On a phone the panels move with the orientation and the safe area, so ask the layout where they are.
+    const pad = 6, box = (id) => { const e = $(id); if (!e) return null; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? r : null; };
+    const top = box('top'), tools = box('tools'), rail = box('rail'), goal = box('goal');
+    let x = pad, r = pad, b = pad;
+    const y = top ? top.bottom + pad : pad;
+    if (LAND()) { // landscape: parts run down the left, the rail sits on the right, the goal sheet floats over
+      if (tools) x = tools.right + pad;
+      if (rail) r = W - rail.left + pad;
+    } else {
+      for (const e of [tools, rail, goal]) if (e) b = Math.max(b, H - e.top + pad);
+    }
+    vrect = { x, y, w: Math.max(50, W - x - r), h: Math.max(50, H - y - b) };
+    return vrect;
   }
+  function userCam(n) { // the fitted board, plus whatever the player has panned and pinched to
+    const f = fitCam(n);
+    if (cam.z === 1 && !cam.x && !cam.y) return f;
+    const v = viewRect(), cx = v.x + v.w / 2, cy = v.y + v.h / 2;
+    return { ts: f.ts * cam.z, ox: cx + (f.ox - cx) * cam.z + cam.x, oy: cy + (f.oy - cy) * cam.z + cam.y };
+  }
+  function clampCam(n) {
+    cam.z = Math.max(1, Math.min(6, cam.z));
+    if (cam.z === 1) { cam.x = cam.y = 0; return; }
+    const v = viewRect(), D = LEVELS[n], f = fitCam(n), bw = D.w * f.ts * cam.z, bh = D.h * f.ts * cam.z;
+    const mx = Math.max(0, (bw - v.w) / 2), my = Math.max(0, (bh - v.h) / 2);
+    cam.x = Math.max(-mx, Math.min(mx, cam.x)); cam.y = Math.max(-my, Math.min(my, cam.y));
+  }
+  const resetCam = () => { cam.z = 1; cam.x = cam.y = 0; };
   function fitCam(n) {
     const v = viewRect(), D = LEVELS[n], ts = Math.min(v.w / D.w, v.h / D.h);
     return { ts, ox: v.x + (v.w - D.w * ts) / 2, oy: v.y + (v.h - D.h * ts) / 2 };
@@ -270,7 +313,7 @@
         g.globalAlpha = 1 - e * e; drawLevel(2, { ts, ox: mx - D.w * ts / 2, oy: my - D.h * ts / 2 }, false); g.globalAlpha = 1;
       } else drawLevel(hi, zoomCam(hi, e), false);
     } else if (G.cur === PLANET) drawPlanet(1);
-    else drawLevel(G.cur, fitCam(G.cur), true);
+    else drawLevel(G.cur, userCam(G.cur), true);
   }
 
   let last = performance.now(), acc = 0, hudT = 0, saveT = 0;
@@ -298,7 +341,7 @@
     if (trans || n === G.cur || n < 0 || n >= G.unlocked || n > PLANET) return;
     if (Math.abs(n - G.cur) > 1) n = G.cur + Math.sign(n - G.cur); // one scale at a time keeps the zoom continuous
     if (n === PLANET && !pv.faced) facePlanet();
-    tool = null; hover = null; trans = { a: G.cur, b: n, t: 0, dur: 1.5 }; buildLadder();
+    tool = null; hover = null; resetCam(); trans = { a: G.cur, b: n, t: 0, dur: 1.5 }; buildLadder(); railState();
   }
 
   // ---------- HUD
@@ -306,16 +349,17 @@
   const fmt = (v) => (v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(Math.floor(v)));
   function hud() {
     const n = trans ? trans.b : G.cur;
+    vrect = null; // panels grow and shrink with their own text, so re-measure on every HUD tick
     if (n === PLANET) {
       const P = G.planet;
-      $('where').innerHTML = `<b>Planet</b> · every dot is a copy of your whole region`;
+      $('where').innerHTML = TOUCH ? '<b>Planet</b>' : `<b>Planet</b> · every dot is a copy of your whole region`;
       $('inv').innerHTML = chip('kit', fmt(G.kits[2]), ' Region kits') + `<span class="chip">${P.owned}/${P.pts.length} nodes</span><span class="chip"><b>${(100 * P.owned / P.pts.length).toFixed(1)}%</b></span>`;
     } else {
       const L = G.levels[n], D = LEVELS[n];
-      $('where').innerHTML = `<b>${D.name}</b> · you are ${D.you}`;
+      $('where').innerHTML = TOUCH ? `<b>${D.name}</b>` : `<b>${D.name}</b> · you are ${D.you}`;
       let h = ''; for (const it of S.ITEMS) h += chip(it, fmt(L.inv[it]), ' ' + D.items[it]);
       if (n > 0) h += chip('kit', fmt(G.kits[n - 1]), ' ' + LEVELS[n - 1].kit + 's');
-      h += `<span class="chip" style="color:${YOU}">${L.kitsMade} made · ${(S.kitRate(G, n) * 60).toFixed(1)}/min</span>`;
+      if (!TOUCH) h += `<span class="chip" style="color:${YOU}">${L.kitsMade} made · ${(S.kitRate(G, n) * 60).toFixed(1)}/min</span>`;
       $('inv').innerHTML = h;
     }
     goalPanel(n);
@@ -324,15 +368,18 @@
       b.classList.toggle('poor', !!S.afford(G, n, S.costOf(n, t))); b.classList.toggle('on', tool === t);
     });
     const i = $('info'); i.textContent = infoMsg || hoverText(n); i.className = infoBad ? 'bad' : '';
+    railState();
   }
   function hoverText(n) {
-    if (n === PLANET) return 'Drag to turn the planet. Click a spot to steer growth toward it.';
+    if (n === PLANET) return TOUCH ? 'Drag to turn the planet. Tap a spot to steer growth toward it.' : 'Drag to turn the planet. Click a spot to steer growth toward it.';
+    if (TOUCH && !hover) return tool && tool !== 'remove' ? `${LEVELS[n].names[tool]} picked — tap the board to place it. Drag to place a row.`
+      : tool === 'remove' ? 'Remove picked — tap a part to take it back.' : '';
     if (!hover) return '';
     const L = G.levels[n], D = LEVELS[n], m = S.at(L, hover.x, hover.y), d = L.dep[hover.y * L.w + hover.x];
-    if (tool && tool !== 'remove') { const w = S.check(G, n, tool, hover.x, hover.y); return w && !(m && m.t === tool) ? w : `${D.names[tool]}: click to place, R to rotate`; }
-    if (!m) return d ? `${D.items[d]} deposit. Click to grab by hand.` : '';
-    if (m.t === 'core') return n > 0 ? `You. Inside: your ${LEVELS[n - 1].name.toLowerCase()}, still running. Click to dive in.` : 'You. Everything delivered here goes into your stock.';
-    if (m.t === 'arm') return `${D.names.arm}: takes from behind or beside, hands forward${m.hold ? '. Holding ' + D.items[m.hold] : ''}. Click to rotate.`;
+    if (tool && tool !== 'remove') { const w = S.check(G, n, tool, hover.x, hover.y); return w && !(m && m.t === tool) ? w : `${D.names[tool]}: ${TOUCH ? 'tap to place, Rotate to turn it' : 'click to place, R to rotate'}`; }
+    if (!m) return d ? `${D.items[d]} deposit. ${TOUCH ? 'Tap' : 'Click'} to grab by hand.` : '';
+    if (m.t === 'core') return n > 0 ? `You. Inside: your ${LEVELS[n - 1].name.toLowerCase()}, still running. ${TOUCH ? 'Tap' : 'Click'} to dive in.` : 'You. Everything delivered here goes into your stock.';
+    if (m.t === 'arm') return `${D.names.arm}: takes from behind or beside, hands forward${m.hold ? '. Holding ' + D.items[m.hold] : ''}. ${TOUCH ? 'Tap' : 'Click'} to rotate.`;
     if (RECIPES[m.t]) { const R = RECIPES[m.t]; return `${D.names[m.t]}: ${Object.keys(R.in).map((k) => D.items[k]).join(' + ')} → ${D.items[R.out]}. Out: ${m.out}/4`; }
     if (m.t === 'replicator') { const bom = D.bom; return 'Replicator: ' + Object.keys(bom).map((k) => `${m.buf[k] || 0}/${bom[k]} ${k === 'kit' ? LEVELS[n - 1].kit : D.items[k]}`).join(', '); }
     return D.names[m.t] || '';
@@ -342,12 +389,12 @@
     if (n === PLANET) {
       const P = G.planet, r = Math.max(S.kitRate(G, 2), 1 / 45) * 60;
       h = `<h3>Cover the planet</h3><p>Each node is a full copy of you. It makes Region kits at <b>your</b> pace (${r.toFixed(1)}/min each) and fires them at its neighbours.</p>
-      <p>Land costs 1 kit, ocean 3. Click the globe to steer.</p><p>Want it faster? Dive down and improve any scale. Every copy inherits it.</p>
+      <p>Land costs 1 kit, ocean 3. ${TOUCH ? 'Drag the globe to turn it, tap' : 'Click'} to steer.</p><p>Want it faster? Dive down and improve any scale. Every copy inherits it.</p>
       <p><b>${P.owned}</b> nodes · <b>${fmt((P.owned - 1) * r + S.kitRate(G, 2) * 60)}</b> kits/min in total</p>`;
     } else {
       const L = G.levels[n], D = LEVELS[n], has = (t) => L.list.some((m) => m.t === t), N = D.names, I = D.items;
       const steps = [
-        [`Click a ${I.r1} pile to grab some by hand`, L.inv.r1 >= 5 || L.list.length > 1],
+        [`${TOUCH ? 'Tap' : 'Click'} a ${I.r1} pile to grab some by hand`, L.inv.r1 >= 5 || L.list.length > 1],
         [n === 0 ? `Place an Arm between the ${I.r1} pile and yourself, pointing at you` : `Place a ${N.arm}. It costs one ${LEVELS[n - 1].kit}, because it is a copy of your ${LEVELS[n - 1].name.toLowerCase()}`, has('arm')],
         [`${N.press}: ${I.r1} → ${I.p1}. Feed it with an arm, empty it with an arm`, has('press')],
         [`${N.winder}: ${I.r2} → ${I.p2}`, has('winder')],
@@ -357,7 +404,7 @@
       ];
       let next = true;
       h = `<h3>${D.name}</h3><ol>` + steps.map(([s, ok]) => { const c = ok ? 'done' : next ? 'next' : ''; if (!ok) next = false; return `<li class="${c}">${s}</li>`; }).join('') + '</ol>';
-      if (n > 0) h += `<p>Out of ${LEVELS[n - 1].kit}s? Click your core to dive in and speed up the scale below. It keeps running while you are up here.</p>`;
+      if (n > 0) h += `<p>Out of ${LEVELS[n - 1].kit}s? ${TOUCH ? 'Tap' : 'Click'} your core to dive in and speed up the scale below. It keeps running while you are up here.</p>`;
       if (L.kitsMade > 0 && G.unlocked > n + 1) h += `<p>${D.kit}s feed the scale above. More per minute here means faster growth there.</p>`;
       const c = S.ocCost(G, n);
       if (G.unlocked > n + 1 || G.oc[n] > 0) {
@@ -365,8 +412,13 @@
         h += c === null ? `<p>Overclock: maxed (×${S.speedMul(G, n).toFixed(2)})</p>` : `<button id="oc" ${can ? '' : 'disabled'}>Overclock this scale ×1.4<br><small>${c} ${pay}</small></button>`;
       }
     }
-    h += `<p style="margin-top:10px"><kbd>H</kbd> help · <kbd>Tab</kbd> zoom out · <kbd>Shift</kbd>+<kbd>Tab</kbd> zoom in</p>`;
-    const el = $('goal'); if (el._h !== h) { el._h = h; el.innerHTML = h; const b = $('oc'); if (b) b.onclick = () => { if (S.overclock(G, n)) toast('Overclocked. The bigger body retrofits the smaller one.', 3); el._h = ''; }; }
+    h += TOUCH ? `<p style="margin-top:10px">The buttons next to the board do Rotate, Remove, Zoom and Help.</p><a class="x" id="goalx" href="#">✕</a>`
+      : `<p style="margin-top:10px"><kbd>H</kbd> help · <kbd>Tab</kbd> zoom out · <kbd>Shift</kbd>+<kbd>Tab</kbd> zoom in</p>`;
+    const el = $('goal'); if (el._h !== h) {
+      el._h = h; el.innerHTML = h;
+      const b = $('oc'); if (b) b.onclick = () => { if (S.overclock(G, n)) toast('Overclocked. The bigger body retrofits the smaller one.', 3); el._h = ''; };
+      const x = $('goalx'); if (x) x.onclick = (e) => { e.preventDefault(); document.body.classList.remove('goals'); vrect = null; railState(); };
+    }
   }
   function buildLadder() {
     const names = ['Bench', 'Factory floor', 'Region', 'Planet'], subs = ['you are an arm', 'a tile is a bench', 'a tile is a factory', 'a dot is a region'];
@@ -382,39 +434,80 @@
       D.mods.forEach((t, i) => {
         const b = document.createElement('button'); b.dataset.t = t;
         const cost = S.costOf(n, t);
-        b.innerHTML = `<span class="k">${i + 1}</span><canvas width="60" height="60"></canvas><span>${D.names[t]}</span><span class="cost">${Object.keys(cost).map((k) => chip(k, cost[k])).join('')}</span>`;
+        b.innerHTML = `<span class="k">${i + 1}</span><canvas width="60" height="60"></canvas><span class="lab"><span>${D.names[t]}</span><span class="cost">${Object.keys(cost).map((k) => chip(k, cost[k])).join('')}</span></span>`;
         b.onclick = () => pick(t); el.appendChild(b);
         const save = g; g = b.querySelector('canvas').getContext('2d');
         const ghost = { t, x: 0, y: 0, d: 0, ph: 0.5, st: 0, sd: 2, hold: null, item: 'r1', prog: 0.5, buf: {}, out: 0, gest: 0 };
         if (t === 'arm') { g.translate(6, 6); drawArm(0, ghost, 0, 0, 48); } else drawMod(n, G.levels[n], ghost, 0, 0, 60);
         g = save;
       });
-      const util = (label, fn, t) => { const b = document.createElement('button'); b.className = 'util'; if (t) b.dataset.t = t; b.innerHTML = label; b.onclick = fn; el.appendChild(b); return b; };
-      util('Rotate<br><kbd>R</kbd>', () => { dir = (dir + 1) % 4; });
-      util('Remove<br><kbd>X</kbd>', () => pick('remove'), 'remove');
+      if (!TOUCH) { // on a phone these live in the rail, where they are big enough to hit
+        const util = (label, fn, t) => { const b = document.createElement('button'); b.className = 'util'; if (t) b.dataset.t = t; b.innerHTML = label; b.onclick = fn; el.appendChild(b); return b; };
+        util('Rotate<br><kbd>R</kbd>', () => { dir = (dir + 1) % 4; });
+        util('Remove<br><kbd>X</kbd>', () => pick('remove'), 'remove');
+      }
     }
     const gap = document.createElement('div'); gap.className = 'gap'; el.appendChild(gap);
     const mk = (label, fn) => { const b = document.createElement('button'); b.className = 'util'; b.innerHTML = label; b.onclick = () => { fn(b); }; el.appendChild(b); return b; };
-    mk(paused ? 'Resume' : 'Pause<br><kbd>Space</kbd>', (b) => { paused = !paused; b.innerHTML = paused ? 'Resume' : 'Pause<br><kbd>Space</kbd>'; });
-    mk(`Speed ×${speed}<br><kbd>F</kbd>`, (b) => { speed = speed === 1 ? 2 : speed === 2 ? 4 : 1; b.innerHTML = `Speed ×${speed}<br><kbd>F</kbd>`; });
-    mk('Help<br><kbd>H</kbd>', showHelp);
-    buildLadder();
+    const pz = () => (paused ? 'Resume' : 'Pause' + (TOUCH ? '' : '<br><kbd>Space</kbd>'));
+    mk(pz(), (b) => { paused = !paused; b.innerHTML = pz(); });
+    const sp = () => `Speed ×${speed}` + (TOUCH ? '' : '<br><kbd>F</kbd>');
+    mk(sp(), (b) => { speed = speed === 1 ? 2 : speed === 2 ? 4 : 1; b.innerHTML = sp(); });
+    if (!TOUCH) mk('Help<br><kbd>H</kbd>', showHelp);
+    buildLadder(); buildRail();
   }
-  function pick(t) { tool = tool === t ? null : t; infoMsg = ''; hud(); }
+  // The phone control rail: every action the keyboard and the mouse wheel give you on a desktop.
+  const RAIL = [
+    ['out', '−', 'Zoom out', () => go(G.cur + 1)],
+    ['in', '+', 'Zoom in', () => go(G.cur - 1)],
+    ['rot', '→', 'Rotate', () => { dir = (dir + 1) % 4; railState(); hud(); }],
+    ['rm', '✕', 'Remove', () => pick('remove')],
+    ['hand', '✋', 'Hand', () => { tool = null; infoMsg = ''; railState(); hud(); }],
+    ['goals', '☰', 'Goals', () => { document.body.classList.toggle('goals'); vrect = null; railState(); }],
+    ['help', '?', 'Help', showHelp],
+  ];
+  function buildRail() {
+    if (!TOUCH) return;
+    const el = $('rail'); el.innerHTML = ''; railEls = {};
+    for (const [id, glyph, label, fn] of RAIL) {
+      const b = document.createElement('button');
+      b.innerHTML = `<span class="g">${glyph}</span><small>${label}</small>`;
+      b.onclick = fn; el.appendChild(b); railEls[id] = b;
+    }
+    vrect = null; railState();
+  }
+  function railState() {
+    if (!railEls) return;
+    const n = trans ? trans.b : G.cur;
+    railEls.rot.querySelector('.g').textContent = ARROW[dir];
+    railEls.rm.classList.toggle('on', tool === 'remove');
+    railEls.hand.classList.toggle('on', !tool);
+    railEls.goals.classList.toggle('on', document.body.classList.contains('goals'));
+    railEls.out.classList.toggle('dis', n + 1 >= G.unlocked || n >= PLANET);
+    railEls.in.classList.toggle('dis', n <= 0);
+    for (const k of ['rot', 'rm']) railEls[k].classList.toggle('dis', n === PLANET);
+  }
+  function pick(t) { tool = tool === t ? null : t; infoMsg = ''; railState(); hud(); }
   let toastTimer = 0;
   function toast(msg, secs) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), (secs || 3) * 1000); }
   function say(msg, bad) { infoMsg = msg; infoBad = !!bad; hud(); clearTimeout(say.t); say.t = setTimeout(() => { infoMsg = ''; infoBad = false; }, 2200); }
 
   function card(html, btn, fn) { $('card').innerHTML = html + `<a class="bigbtn" id="cardbtn">${btn}</a>`; $('over').classList.add('show'); $('cardbtn').onclick = () => { $('over').classList.remove('show'); if (fn) fn(); }; }
   function showHelp() {
-    card(`<h1>REPLICATE</h1><p>You are one small arm on a bench. Build a body around yourself until the body can build a copy of itself. Then zoom out.</p>
-    <ul><li><b>Arms</b> take from the tile behind them (or beside them) and hand forward. Arms can hand to arms, so a chain of them carries goods around corners.</li>
+    // The rules are the same everywhere; on a phone they fold away so Play stays on the first screen.
+    const rules = `<ul><li><b>Arms</b> take from the tile behind them (or beside them) and hand forward. Arms can hand to arms, so a chain of them carries goods around corners.</li>
     <li><b>Machines</b> never move goods. An arm feeds them, an arm empties them.</li>
     <li>Everything handed to <b>you</b> (the orange core) becomes stock you build with. An arm facing away from you feeds a machine from that stock.</li>
     <li>The <b>Replicator</b> builds a kit: one full copy of the scale you are on. The first kit unlocks the next scale.</li>
-    <li>One scale up, your whole bench is a single tile, and <b>every mover you place costs one kit</b>, because it is a copy of that bench. All scales keep running. Click your core to dive back in.</li>
-    <li>Upgrades flow down: the scale above pays to overclock the scale below.</li></ul>
-    <p><kbd>1</kbd>-<kbd>8</kbd> pick · <kbd>R</kbd> rotate · <kbd>X</kbd> remove · right-click removes · <kbd>Esc</kbd> drop tool · drag to paint conveyors</p>
+    <li>One scale up, your whole bench is a single tile, and <b>every mover you place costs one kit</b>, because it is a copy of that bench. All scales keep running. ${TOUCH ? 'Tap' : 'Click'} your core to dive back in.</li>
+    <li>Upgrades flow down: the scale above pays to overclock the scale below.</li></ul>`;
+    card(`<h1>REPLICATE</h1><p>You are one small arm on a bench. Build a body around yourself until the body can build a copy of itself. Then zoom out.</p>
+    ${TOUCH
+      ? `<p><b>Tap a part</b> in the bar, then <b>tap the board</b> to put it down. Drag across the board to lay a whole row.</p>
+         <p><b>Rotate</b> turns the part before you place it; its arrow shows the way it will face. <b>Remove</b> takes a part back. <b>Hand</b> puts the tool down — then a tap on a pile grabs material, and a tap on a part turns it.</p>
+         <p><b>Zoom out</b> and <b>Zoom in</b> move between scales. Pinch to magnify the board, drag with an empty hand to move around.</p>
+         <details><summary>How the machines work</summary>${rules}</details>`
+      : `${rules}<p><kbd>1</kbd>-<kbd>8</kbd> pick · <kbd>R</kbd> rotate · <kbd>X</kbd> remove · right-click removes · <kbd>Esc</kbd> drop tool · drag to paint conveyors</p>`}
     <p style="font-size:12px"><a href="#" id="wipe" style="color:#98a0ab">Wipe save and restart</a></p>`, 'Play');
     $('wipe').onclick = (e) => { e.preventDefault(); if (confirm('Wipe the save and start over?')) { try { localStorage.removeItem(SAVE); } catch (_) {} G = S.newGame(); pv.faced = false; $('over').classList.remove('show'); buildTools(); } };
   }
@@ -425,7 +518,7 @@
   }
 
   // ---------- input
-  function tileAt(ex, ey) { const c = fitCam(G.cur), x = Math.floor((ex - c.ox) / c.ts), y = Math.floor((ey - c.oy) / c.ts), L = G.levels[G.cur]; return x >= 0 && y >= 0 && x < L.w && y < L.h ? { x, y } : null; }
+  function tileAt(ex, ey) { const c = userCam(G.cur), x = Math.floor((ex - c.ox) / c.ts), y = Math.floor((ey - c.oy) / c.ts), L = G.levels[G.cur]; return x >= 0 && y >= 0 && x < L.w && y < L.h ? { x, y } : null; }
   function act(tl, first) {
     const n = G.cur, L = G.levels[n];
     if (removing) { S.remove(G, n, tl.x, tl.y); return; }
@@ -436,6 +529,8 @@
       }
       const r = S.place(G, n, tool, tl.x, tl.y, dir);
       if (!r.ok && first) say(r.why, true);
+      // a pinch starts as one finger: remember the last placement so the second finger can take it back
+      if (r.ok && !r.rotated && first) undoPlace = { n, x: tl.x, y: tl.y, t: now };
       return;
     }
     if (!first) return;
@@ -444,27 +539,78 @@
     if (m.t === 'core') { if (n > 0) go(n - 1); return; }
     S.rotate(G, n, tl.x, tl.y);
   }
+  function endGesture() { painting = false; removing = false; lastTile = null; pinch = null; pv.drag = null; hover = null; }
+  function planetTap(ex, ey) {
+    const { cx, cy, R } = planetGeom(); let best = -1, bd = 30 * 30;
+    G.planet.pts.forEach((p, i) => { const a = rot(p.v); if (a[2] < 0) return; const d = (cx + a[0] * R - ex) ** 2 + (cy - a[1] * R - ey) ** 2; if (d < bd) { bd = d; best = i; } });
+    if (best >= 0) { G.planet.focus = best; toast('Growing toward that spot.', 2); }
+  }
+  const twoFingers = () => { const a = [...ptrs.values()]; return a.length >= 2 ? [a[0], a[1]] : null; };
+
   cv.addEventListener('pointerdown', (e) => {
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, moved: false });
+    try { cv.setPointerCapture(e.pointerId); } catch (_) {}
     if (trans) return;
-    if (G.cur === PLANET) { pv.drag = { x: e.clientX, y: e.clientY }; pv.moved = false; cv.setPointerCapture(e.pointerId); return; }
+    if (ptrs.size >= 2) { // second finger: this is a pinch, so take back whatever the first finger just did
+      if (undoPlace && now - undoPlace.t < 0.6) { S.remove(G, undoPlace.n, undoPlace.x, undoPlace.y); undoPlace = null; }
+      painting = false; removing = false; lastTile = null; hover = null;
+      const f = twoFingers();
+      if (f && G.cur !== PLANET) pinch = { d: Math.hypot(f[0].x - f[1].x, f[0].y - f[1].y) || 1, mx: (f[0].x + f[1].x) / 2, my: (f[0].y + f[1].y) / 2, z: cam.z };
+      pv.drag = null;
+      return;
+    }
+    if (G.cur === PLANET) { pv.drag = { x: e.clientX, y: e.clientY }; pv.moved = false; return; }
+    if (TOUCH && !tool) { pv.drag = { x: e.clientX, y: e.clientY }; pv.moved = false; return; } // bare finger pans; a tap still acts
     const tl = tileAt(e.clientX, e.clientY); hover = tl; if (!tl) return;
     removing = e.button === 2 || tool === 'remove'; painting = true; act(tl, true); lastTile = tl; hud();
   });
   cv.addEventListener('pointermove', (e) => {
+    const p = ptrs.get(e.pointerId);
+    if (p) { if (Math.abs(e.clientX - p.x0) + Math.abs(e.clientY - p.y0) > 8) p.moved = true; p.x = e.clientX; p.y = e.clientY; }
+    if (pinch) {
+      const f = twoFingers(); if (!f) return;
+      const d = Math.hypot(f[0].x - f[1].x, f[0].y - f[1].y) || 1, mx = (f[0].x + f[1].x) / 2, my = (f[0].y + f[1].y) / 2;
+      const v = viewRect(), cx = v.x + v.w / 2, cy = v.y + v.h / 2, z0 = cam.z;
+      cam.z = Math.max(1, Math.min(6, pinch.z * (d / pinch.d)));
+      const k = cam.z / z0; // the tile between the fingers stays between the fingers
+      cam.x = (pinch.mx - cx) * (1 - k) + k * cam.x + (mx - pinch.mx);
+      cam.y = (pinch.my - cy) * (1 - k) + k * cam.y + (my - pinch.my);
+      pinch.mx = mx; pinch.my = my; pinch.d = d; pinch.z = cam.z;
+      clampCam(G.cur); return;
+    }
     if (G.cur === PLANET) { if (pv.drag) { const dx = e.clientX - pv.drag.x, dy = e.clientY - pv.drag.y; if (Math.abs(dx) + Math.abs(dy) > 3) pv.moved = true; pv.yaw += dx * 0.006; pv.pitch = Math.max(-1.4, Math.min(1.4, pv.pitch + dy * 0.006)); pv.drag = { x: e.clientX, y: e.clientY }; } return; }
     if (trans) return;
-    const tl = tileAt(e.clientX, e.clientY); hover = tl;
+    if (pv.drag) { // panning the board with an empty hand
+      const dx = e.clientX - pv.drag.x, dy = e.clientY - pv.drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 2) pv.moved = true;
+      if (cam.z > 1) { cam.x += dx; cam.y += dy; clampCam(G.cur); }
+      pv.drag = { x: e.clientX, y: e.clientY }; return;
+    }
+    const tl = tileAt(e.clientX, e.clientY); if (!TOUCH || painting) hover = tl;
     if (painting && tl && (!lastTile || tl.x !== lastTile.x || tl.y !== lastTile.y)) { act(tl, false); lastTile = tl; }
   });
-  addEventListener('pointerup', (e) => {
-    painting = false; removing = false; lastTile = null;
-    if (G.cur === PLANET && pv.drag) {
-      if (!pv.moved) { const { cx, cy, R } = planetGeom(); let best = -1, bd = 26 * 26; G.planet.pts.forEach((p, i) => { const a = rot(p.v); if (a[2] < 0) return; const d = (cx + a[0] * R - e.clientX) ** 2 + (cy - a[1] * R - e.clientY) ** 2; if (d < bd) { bd = d; best = i; } }); if (best >= 0) { G.planet.focus = best; toast('Growing toward that spot.', 2); } }
+  function pointerDone(e) {
+    const p = ptrs.get(e.pointerId); ptrs.delete(e.pointerId);
+    if (pinch && ptrs.size < 2) pinch = null;
+    if (pv.drag) {
+      const moved = p ? p.moved : pv.moved;
+      if (G.cur === PLANET) { if (!pv.moved && !moved) planetTap(e.clientX, e.clientY); }
+      else if (!moved && !pinch && !trans) { const tl = tileAt(e.clientX, e.clientY); if (tl) { hover = tl; act(tl, true); hud(); } }
       pv.drag = null;
     }
-  });
-  cv.addEventListener('pointerleave', () => { hover = null; });
+    painting = false; removing = false; lastTile = null;
+    if (TOUCH) hover = null;
+    if (!ptrs.size) pinch = null;
+  }
+  addEventListener('pointerup', pointerDone);
+  addEventListener('pointercancel', (e) => { ptrs.delete(e.pointerId); endGesture(); });
+  addEventListener('blur', endGesture);
+  addEventListener('visibilitychange', () => { if (document.hidden) { ptrs.clear(); endGesture(); } });
+  cv.addEventListener('pointerleave', () => { if (!TOUCH) hover = null; });
   cv.addEventListener('contextmenu', (e) => e.preventDefault());
+  for (const t of ['gesturestart', 'gesturechange', 'gestureend']) addEventListener(t, (e) => e.preventDefault(), { passive: false }); // Safari's own page pinch
+  document.addEventListener('dblclick', (e) => e.preventDefault());
+  document.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
   let wheelT = 0;
   cv.addEventListener('wheel', (e) => {
     e.preventDefault(); if (trans || now - wheelT < 0.4 || Math.abs(e.deltaY) < 4) return; wheelT = now;
@@ -488,12 +634,15 @@
   function load() { try { const s = localStorage.getItem(SAVE); return s ? S.deserialize(s) : null; } catch (_) { return null; } }
   addEventListener('visibilitychange', save);
   addEventListener('resize', resize);
+  addEventListener('orientationchange', () => { resize(); setTimeout(resize, 220); }); // iOS reports the new size late
 
   // test hook: ?demo=bench|floor|planet builds a state to look at. Never saved over a real game unless you play on.
   const demo = new URLSearchParams(location.search).get('demo');
   if (demo && window.DEMO) { G = S.newGame(); window.DEMO(G, demo, { facePlanet, trans: (t) => { trans = t; }, tick: (s) => { for (let i = 0; i < s * 30; i++) S.tick(G, 1 / 30); } }); G.events.length = 0; }
-  window.__game = { get G() { return G; }, go, S, xy: (x, y) => { const c = fitCam(G.cur); return [c.ox + (x + 0.5) * c.ts, c.oy + (y + 0.5) * c.ts]; } };
+  window.__game = { get G() { return G; }, go, S, TOUCH, cam, get tool() { return tool; }, get dir() { return dir; },
+    xy: (x, y) => { const c = userCam(G.cur); return [c.ox + (x + 0.5) * c.ts, c.oy + (y + 0.5) * c.ts]; }, view: viewRect };
 
+  if (TOUCH && !LAND()) document.body.classList.add('goals'); // the step list is the tutorial; it has its own close button
   resize(); buildTools(); refreshThumbs();
   if (!demo && G.time === 0) showHelp();
   requestAnimationFrame(frame);
