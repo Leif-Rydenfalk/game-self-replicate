@@ -16,4 +16,4 @@ the browser.
 - `test/shots.sh`: photographs every scale with headless Chrome, opens no window
 - `test/demo.js`: states for those photographs (`index.html?demo=bench|floor|zoom|region|planet|input`)
 
-Name: domain `game`, and it says what the player does. Private repo.
+Name: domain `game`, and it says what the player does. Licence: [AGPL-3.0](LICENSE).
